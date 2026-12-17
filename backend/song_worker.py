@@ -23,6 +23,7 @@ from chordlyze_backend.analysis.rhythm import worker as rhythm_worker
 from chordlyze_backend.analysis.engine import recognize_audio, audio_identity
 from chordlyze_backend.analysis.ismir import close, ismir_available, warm
 from chordlyze_backend.fulltrack import fetch_full_track
+from chordlyze_backend.song_jobs import PROVIDER_LIMIT_PAUSE
 from chordlyze_backend.audio_apify import ApifyAudio, AudioProviderError, DownloadCancelled
 from chordlyze_backend.lyrics_align import ALIGNER, align_lyrics, transcribe_lyrics, complete_lyrics
 from chordlyze_backend.lyrics_timing import finalize_line_timings
@@ -397,9 +398,6 @@ def process_job(client: WorkerClient, job: dict, stopping: threading.Event | Non
         pulse.join(timeout=1)
         if audio is not None:
             audio.unlink(missing_ok=True)
-
-
-PROVIDER_LIMIT_PAUSE = 600
 
 
 def claim_loop(client: WorkerClient, stopping: threading.Event, aligner: LyricsAligner | None,
