@@ -130,6 +130,8 @@ Production uses Fly secrets `CHORDLYZE_WORKER_TOKEN` and `APIFY_TOKEN`. Configur
 
 For optional local development, use `backend/.env.worker` with mode 600: `CHORDLYZE_API_URL`, `CHORDLYZE_WORKER_TOKEN`, `CHORDLYZE_ISMIR_DIR`, `CHORDLYZE_TORCH_THREADS=2`, and an optional writable `NUMBA_CACHE_DIR`. Set `CHORDLYZE_AUDIO_PROVIDER=apify` and `APIFY_TOKEN` to test the cloud path. The default `yt_dlp` provider is retained for explicit local development. Do not run a local production worker after cloud cutover.
 
+The queue's claim, heartbeat and position scans parse only queued and processing job files; a finished job's file is parsed once and skipped until it changes. `/catalog` keeps each chart's row with the file's inode, modification time and size, and parses only new or rewritten charts. Both caches live in the API process's memory and are rebuilt after a restart. The two upload handlers (`/practice_take`, `/library/{track_id}/synchronize`) take the library lock, read charts and score off the event loop.
+
 `GET /health` reports `api_version`, `release`, `analysis_version`, `library_generation`, and `song_worker_online`; no credentials are returned.
 
 ## Explicit fresh start
