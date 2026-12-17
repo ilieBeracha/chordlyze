@@ -1,8 +1,9 @@
 """Per-user song lists, timing calibration and chord corrections.
 Original analyses remain global; corrections overlay them for one account.
 
-Each user is one JSON file under CACHE_DIR/users, written atomically. Callers
-hold the library lock.
+Each user is one JSON file under CACHE_DIR/users, written atomically, plus
+the times they started jobs under CACHE_DIR/usage. Callers hold the library
+lock.
 """
 from __future__ import annotations
 
@@ -23,6 +24,7 @@ class UserLibrary:
         safe = re.sub(r"[^A-Za-z0-9_-]", "_", user_id)[:64]
         digest = hashlib.sha256(user_id.encode()).hexdigest()[:10]
         self.path = cache_dir / "users" / f"{safe}-{digest}.json"
+        self.usage_path = cache_dir / "usage" / f"{safe}-{digest}.json"
 
     def _read(self) -> dict:
         if not self.path.exists():
@@ -56,6 +58,24 @@ class UserLibrary:
         data["songs"][track_id] = {"added_at": now if now is not None else time.time()}
         self._write(data)
         return True
+
+    def jobs_started(self, since: float) -> list[float]:
+        """When this account started analysis or lyric-timing jobs after `since`, oldest first."""
+        if not self.usage_path.exists():
+            return []
+        return sorted(at for at in json.loads(self.usage_path.read_text())["jobs_started"] if at > since)
+
+    def record_job(self, now: float, since: float) -> None:
+        """Kept apart from the library file, which only the account's own edits change."""
+        self.usage_path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(mode="w", dir=self.usage_path.parent, delete=False) as tmp:
+            pending = Path(tmp.name)
+            try:
+                json.dump({"user_id": self.user_id, "jobs_started": self.jobs_started(since) + [now]}, tmp)
+                tmp.flush()
+                os.replace(pending, self.usage_path)
+            finally:
+                pending.unlink(missing_ok=True)
 
     def timing(self, track_id: str) -> dict | None:
         """This account's calibration of the chart's timeline to the Spotify

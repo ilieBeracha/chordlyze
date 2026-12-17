@@ -226,7 +226,7 @@ final class SongSheetStore: ObservableObject {
             apply(result)
         } catch {
             guard !Task.isCancelled, token == revision else { return }
-            lyricTimingError = "Could not request lyric timing. Try again."
+            lyricTimingError = (error as? BackendError)?.allowanceReached ?? "Could not request lyric timing. Try again."
         }
     }
     /// "Capo 2", "+1", "Capo 2 +1", or nil when chords show as analyzed.
@@ -297,7 +297,9 @@ final class SongSheetStore: ObservableObject {
             apply(result)
         } catch {
             guard !Task.isCancelled, token == revision else { return }
-            if let error = error as? BackendError, error.status == 409 {
+            if let reached = (error as? BackendError)?.allowanceReached {
+                reanalysisError = reached
+            } else if let error = error as? BackendError, error.status == 409 {
                 reanalysisError = "The chart changed. Refresh its status before trying again."
             } else if let error = error as? BackendError, error.status == 404 {
                 reanalysisError = "Reanalysis is not available on this service yet."
@@ -458,6 +460,12 @@ final class SongSheetStore: ObservableObject {
                     }
                 } catch {
                     guard !Task.isCancelled, token == revision else { return }
+                    if let reached = (error as? BackendError)?.allowanceReached {
+                        // Asking again cannot succeed today; say so and stop.
+                        state = "unavailable"
+                        message = reached
+                        return
+                    }
                     if let error = error as? BackendError, (400..<500).contains(error.status), error.status != 429 {
                         state = "unavailable"
                         message = song.duration.map { $0 > 1200 } == true
