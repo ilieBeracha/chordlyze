@@ -73,12 +73,18 @@ struct Track {
         precondition(FileManager.default.fileExists(atPath: audio.path))
         precondition(store.takes.count == 1 && store.takes[0].report == nil)
         recovered.reload()
+        try store.finish(take, stopReason: .writeFailed("Storage full"))
+        recovered.reload()
+        precondition(recovered.takes[0].stopReason == .writeFailed("Storage full"))
+        precondition(recovered.takes[0].note?.contains("Storage full") == true,
+                     "A failed recording retains its reason across relaunch")
         let report = try await recovered.score(recovered.takes[0])
         precondition(report.accuracy == 1 && recovered.uploading.isEmpty)
         let reopened = PracticeTakeStore(directory: root)
         precondition(reopened.takes[0].report?.playbackRate == 0.5)
         precondition(reopened.takes[0].report?.transpose == 2)
-        precondition(reopened.takes[0].note == "Spotify paused; partial take saved.")
+        precondition(reopened.takes[0].note?.contains("Storage full") == true && reopened.takes[0].stopReason == .writeFailed("Storage full"),
+                     "Explicitly analyzing partial audio cannot erase its stop reason")
         precondition(FileManager.default.fileExists(atPath: audio.path), "Successful scoring preserves playback")
 
         // A second submit and delete cannot race an in-flight upload.

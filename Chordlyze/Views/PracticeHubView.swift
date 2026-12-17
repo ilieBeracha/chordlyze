@@ -204,7 +204,9 @@ struct SavedTakeView: View {
             recordingPlayer
             scoring
             if let note = current.note {
-                Label(note, systemImage: "info.circle").font(.subheadline).foregroundStyle(MusicStyle.secondary)
+                Label(note, systemImage: "info.circle").font(.subheadline)
+                    .foregroundStyle(current.stopReason?.allowsAutomaticScoring == false ? Palette.warning : MusicStyle.secondary)
+                    .accessibilityIdentifier("take-stop-reason")
             }
             if let error {
                 Label(error, systemImage: "exclamationmark.circle")
