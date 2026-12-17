@@ -1395,6 +1395,11 @@ private func playback(id: String = "one", milliseconds: Int? = 12000, playing: B
                 return found
             }, tab: { id in tabs += 1; check(id == song.id, "The tab is read for this song"); return tab }))
         let task = Task { await sheet.observe() }
+        try await waitFor { polls > 3 }
+        check(lookups == 0 && sheet.actionTitle == "Analyze" && sheet.analysis == nil,
+              "Opening a song without a chart never asks Songsterr to make one")
+        sheet.retry()
+        check(sheet.busy && sheet.actionTitle == nil, "The Analyze tap shows progress while Songsterr is asked")
         try await waitFor { sheet.tab != nil }
         check(sheet.canPractice && sheet.analysis?.source == "songsterr", "A Songsterr chart is ready without analysis")
         check(sheet.actionTitle == nil && requests == 0 && !sheet.canReanalyze, "A Songsterr chart replaces Analyze; there is nothing to reanalyze")
@@ -1427,16 +1432,35 @@ private func playback(id: String = "one", milliseconds: Int? = 12000, playing: B
         chartTask.cancel(); await chartTask.value
 
         struct Outage: LocalizedError { var errorDescription: String? { "tab service unreachable" } }
+        var outageRequests = 0
         let unmatched = SongSheetStore(song: SongDescriptor(trackID: "songsterr-down", title: "Song", artist: "Band", duration: 20),
-            service: .init(status: { _ in status("missing") },
+            service: .init(request: { _ in outageRequests += 1; return status("queued") },
+                           status: { _ in status(outageRequests == 0 ? "missing" : "queued") },
                            lyrics: { _ in lyrics() }, sleep: { _ in try await Task.sleep(for: .milliseconds(10)) },
                            songsterr: { _ in throw Outage() }))
         let down = Task { await unmatched.observe() }
-        try await waitFor { unmatched.songsterrError != nil }
+        try await waitFor { unmatched.actionTitle == "Analyze" }
+        check(unmatched.songsterrError == nil && unmatched.message == "Not analyzed", "Nothing is looked up before the tap")
+        unmatched.retry()
+        try await waitFor { unmatched.state == "queued" }
         check(unmatched.songsterrError == "Couldn't check Songsterr for this song: tab service unreachable",
               "A failed Songsterr lookup says why")
-        check(unmatched.actionTitle == "Analyze" && unmatched.message == "Not analyzed", "A failed lookup leaves Analyze available")
+        check(outageRequests == 1, "A Songsterr outage is shown and the tapped analysis is still requested")
         down.cancel(); await down.value
+
+        var absentLookups = 0, absentRequests = 0
+        let absent = SongSheetStore(song: SongDescriptor(trackID: "songsterr-absent", title: "Song", artist: "Band", duration: 20),
+            service: .init(request: { _ in absentRequests += 1; return status("queued") },
+                           status: { _ in status(absentRequests == 0 ? "missing" : "queued") },
+                           lyrics: { _ in lyrics() }, sleep: { _ in try await Task.sleep(for: .milliseconds(10)) },
+                           songsterr: { _ in absentLookups += 1; return status("missing") }))
+        let none = Task { await absent.observe() }
+        try await waitFor { absent.actionTitle == "Analyze" }
+        absent.retry()
+        try await waitFor { absent.state == "queued" }
+        check(absentLookups == 1 && absentRequests == 1 && absent.songsterrError == nil,
+              "Without a Songsterr chart the tap requests analysis, once")
+        none.cancel(); await none.value
     }
 
     @MainActor static func documentTests() async throws {
