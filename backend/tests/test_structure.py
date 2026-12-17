@@ -75,10 +75,10 @@ def test_publication_roundtrip_and_invalid_range(tmp_path, monkeypatch):
     monkeypatch.setattr(main, 'CACHE_DIR', tmp_path)
     fields = dict(track_id='rhythm', **model_metadata('ismir2019'), audio_sha256='a'*64,
                   audio_duration=8, tempo=rhythm(), segments=[dict(start=0, end=8, label='C:maj')])
-    assert main.submit_analysis(main.SubmittedAnalysis(**fields))['tempo'] == rhythm()
+    assert main._submit_analysis(main.SubmittedAnalysis(**fields))['tempo'] == rhythm()
     assert main.get_track_analysis('rhythm', user='test')['tempo'] == rhythm()
     broken = copy.deepcopy(fields); broken['tempo']['bars'][0]['end'] = 99
-    with pytest.raises(HTTPException) as error: main.submit_analysis(main.SubmittedAnalysis(**broken))
+    with pytest.raises(HTTPException) as error: main._submit_analysis(main.SubmittedAnalysis(**broken))
     assert error.value.status_code == 422
     assert main.get_track_analysis('rhythm', user='test')['tempo'] == rhythm()
 

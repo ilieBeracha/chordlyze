@@ -220,13 +220,11 @@ class SubmittedAnalysis(BaseModel):
 
 @app.post("/analysis/submit")
 def submit_analysis(body: SubmittedAnalysis, authorization: str | None = Header(default=None)) -> dict:
-    # Legacy direct submissions remain available in unconfigured development
-    # environments. Production only accepts a current worker lease.
-    if os.environ.get("CHORDLYZE_WORKER_TOKEN"):
-        _worker_authorized(authorization)
-        with library_lock(CACHE_DIR):
-            return _submit_analysis(body, require_lease=True)
-    return _submit_analysis(body)
+    # Only a worker holding a current lease publishes a chart; a server
+    # without a worker token refuses rather than accept one from anyone.
+    _worker_authorized(authorization)
+    with library_lock(CACHE_DIR):
+        return _submit_analysis(body, require_lease=True)
 
 
 def _submit_analysis(body: SubmittedAnalysis, require_lease: bool = False) -> dict:
@@ -595,7 +593,7 @@ def finish_song(body: WorkerUpdate, authorization: str | None = Header(default=N
     # "queued" only hands a provider-limited job back to the queue; "ready" only
     # completes a lyrics job, since an analysis becomes ready by being published.
     allowed = {"failed", "unavailable"}
-    if body.error_code == "provider_limit":
+    if body.error_code in ("provider_limit", "worker_stopping"):
         allowed.add("queued")
     if current and current.get("kind") == "lyrics":
         allowed.add("ready")
@@ -615,6 +613,9 @@ def finish_song(body: WorkerUpdate, authorization: str | None = Header(default=N
     elif body.error_code == 'provider_limit':
         message = ('Waiting for the recording service; it has reached its usage limit.' if body.state == "queued"
                    else 'The recording service has reached its usage limit. Please try again later.')
+    elif body.error_code == 'worker_stopping':
+        message = ('Waiting to time the lyrics.' if current and current.get('kind') == 'lyrics'
+                   else 'Waiting to analyze the full song.')
     elif body.error_code == 'passage_recording_mismatch':
         message = 'The recording differs from the one used for this chart. No chords were changed.'
     elif body.error_code == 'lyrics_recording_mismatch':
@@ -623,7 +624,9 @@ def finish_song(body: WorkerUpdate, authorization: str | None = Header(default=N
         message = 'The recording download took too long. Retry this song.'
     if not jobs.finish(body.track_id or "", body.job_id or "", body.lease or "",
                        body.library_generation or "", body.state, message,
-                       not_before=time.time() + PROVIDER_LIMIT_PAUSE if body.state == "queued" else None):
+                       not_before=(time.time() + PROVIDER_LIMIT_PAUSE
+                                   if body.state == "queued" and body.error_code == "provider_limit" else None),
+                       refund_attempt=body.error_code == "worker_stopping"):
         raise HTTPException(409, "job lease is no longer active")
     return {"ok": True}
 

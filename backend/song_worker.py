@@ -10,6 +10,7 @@ import signal
 import tempfile
 import threading
 import time
+import traceback
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -249,8 +250,10 @@ def process_job(client: WorkerClient, job: dict, stopping: threading.Event | Non
                 if error.code in (401, 409):
                     abandoned.set()
                     return
-            except OSError:
-                pass  # Lease expiry on the server bounds recovery after a disconnect.
+                print(f'Heartbeat refused ({error.code}); the lease may expire.', flush=True)
+            except OSError as error:
+                # Lease expiry on the server bounds recovery after a disconnect.
+                print(f'Heartbeat not delivered ({type(error).__name__}); the lease may expire.', flush=True)
 
     pulse = threading.Thread(target=heartbeat, daemon=True)
     pulse.start()
@@ -381,17 +384,18 @@ def process_job(client: WorkerClient, job: dict, stopping: threading.Event | Non
             else:
                 state = 'unavailable' if error.code == 'recording_mismatch' else 'failed'
                 client.post('/internal/jobs/finish', {**identity, 'state': state, 'error_code': error.code})
-        except Exception:
-            pass
+        except Exception as report:
+            print(f'Could not report the job result ({type(report).__name__}); it waits for its lease to expire.', flush=True)
         print('Recording provider: ' + error.code + (f' ({error.status})' if error.status else ''), flush=True)
         return 'limited' if error.code == 'provider_limit' else state
     except Exception as error:
-        # Type and a short head only: never track metadata, audio, tokens or lyrics.
-        print(f'Song request error: {type(error).__name__}: {str(error)[:160]}', flush=True)
+        # Type, a short head and where it was raised: never track metadata, audio, tokens or lyrics.
+        print(f'Song request error: {type(error).__name__}: {str(error)[:160]}\n'
+              + ''.join(traceback.format_tb(error.__traceback__)), flush=True)
         try:
             client.post('/internal/jobs/finish', {**identity, 'state': 'failed'})
-        except Exception:
-            pass
+        except Exception as report:
+            print(f'Could not report the job result ({type(report).__name__}); it waits for its lease to expire.', flush=True)
         return 'failed'
     finally:
         finished.set()
@@ -410,6 +414,11 @@ def claim_loop(client: WorkerClient, stopping: threading.Event, aligner: LyricsA
                 started = time.monotonic()
                 result = process(client, job, stopping, aligner)
                 print(f'Song request {result} ({time.monotonic() - started:.0f}s)', flush=True)
+                if result == 'abandoned' and stopping.is_set():
+                    # Shutting down: hand the job back now rather than leave its lease to expire.
+                    client.post('/internal/jobs/finish', {
+                        'track_id': job['song']['track_id'], 'job_id': job['id'], 'lease': job['lease'],
+                        'library_generation': job['generation'], 'state': 'queued', 'error_code': 'worker_stopping'})
                 if result == 'limited':
                     print('Recording provider limited; pausing this worker for ten minutes.', flush=True)
                     stopping.wait(PROVIDER_LIMIT_PAUSE)

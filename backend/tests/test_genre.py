@@ -38,7 +38,7 @@ def test_submission_stores_genre_and_catalog_exposes_browse_fields(tmp_path, mon
     monkeypatch.setattr(main, "CACHE_DIR", tmp_path)
     segs = [SubmittedSegment(start=0, end=4, label="C:maj"), SubmittedSegment(start=4, end=8, label="G:maj"),
             SubmittedSegment(start=8, end=10, label="N"), SubmittedSegment(start=10, end=12, label="C:maj")]
-    main.submit_analysis(SubmittedAnalysis(track_id="t1", segments=segs, title="Song", artist="Band", genre="Folk",
+    main._submit_analysis(SubmittedAnalysis(track_id="t1", segments=segs, title="Song", artist="Band", genre="Folk",
                                            tempo={"bpm": 98.0, "beats": [0.5]}, audio_duration=12, audio_sha256="a" * 64,
                                            source="youtube", **model_metadata("ismir2019")))
     item = main.catalog(user="tester")["items"][0]
