@@ -118,6 +118,7 @@ private func playback(id: String = "one", milliseconds: Int? = 12000, playing: B
         try await synchronizationAndBoundaryTests()
         try await loadedChartRecoveryTests()
         try await recordingLyricsRecoveryTests()
+        try await unchangedPollTests()
         try await cancellationTests()
         try await playbackTests()
         try await playbackReliabilityTests()
@@ -465,6 +466,37 @@ private func playback(id: String = "one", milliseconds: Int? = 12000, playing: B
         fail = false
         try await store.correctChord(corrected.analysis!.chords[0], name: nil, expectedRevision: "new")
         check(store.analysis == original.analysis && !store.savingCorrection, "Restore updates every surface")
+    }
+
+    /// The status poll repeats for as long as a sheet is open. A poll that
+    /// brings nothing new must not rebuild and republish the whole sheet.
+    @MainActor static func unchangedPollTests() async throws {
+        func response(_ second: String) -> SongStatus {
+            decode(["job": ["state": "ready", "worker_online": true], "saved": true, "library_generation": "one",
+                "analysis": ["source": "youtube", "audio_duration": 16, "audio_sha256": "audio", "chart_revision": "base",
+                    "chords": [["start": 0, "end": 8, "label": "C:maj"], ["start": 8, "end": 16, "label": "G:maj"]]],
+                "lyrics": ["synced": true, "matched": "aligned", "lines": [
+                    ["time": 1, "text": "First phrase", "words": [["time": 1, "text": "First"], ["time": 2, "text": "phrase"]]],
+                    ["time": 9, "text": second, "words": [["time": 9, "text": "Second"], ["time": 10, "text": "phrase"]]]]]])
+        }
+        var current = response("Second phrase")
+        var reads = 0
+        let sheet = SongSheetStore(song: SongDescriptor(trackID: "steady", title: "Song", artist: "Band", duration: 16),
+            service: .init(status: { _ in reads += 1; return current }, lyrics: { _ in nil },
+                           sleep: { _ in try await Task.sleep(for: .milliseconds(10)) },
+                           songsterr: { _ in current }, tab: { _ in nil }))
+        var builds = 0
+        let counting = sheet.$rows.dropFirst().sink { _ in builds += 1 }
+        defer { counting.cancel() }
+        let observation = Task { await sheet.observe() }
+        defer { observation.cancel() }
+        try await waitFor { sheet.state == "ready" && sheet.rows.contains { $0.text == "Second phrase" } }
+        let built = builds, read = reads
+        try await waitFor { reads >= read + 5 }
+        check(builds == built, "Polls that change nothing leave the built sheet alone (\(builds - built) rebuilds in \(reads - read) polls)")
+        current = response("Second verse")
+        try await waitFor { sheet.rows.contains { $0.text == "Second verse" } }
+        check(builds == built + 1, "Changed lyrics rebuild the sheet once")
     }
 
     @MainActor static func synchronizationAndBoundaryTests() async throws {
