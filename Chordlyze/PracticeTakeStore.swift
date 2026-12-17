@@ -43,6 +43,7 @@ struct PracticeTake: Codable, Identifiable {
     let plan: PracticePlan
     var note: String?
     var report: BackendClient.PracticeReport?
+    var stopReason: RecordingStopReason? = nil
 }
 
 /// Each take owns a durable directory. Metadata is written before recording
@@ -113,9 +114,10 @@ final class PracticeTakeStore: ObservableObject {
         return take
     }
 
-    func finish(_ take: PracticeTake, note: String? = nil) throws {
+    func finish(_ take: PracticeTake, note: String? = nil, stopReason: RecordingStopReason? = nil) throws {
         var saved = take
-        saved.note = note
+        saved.note = stopReason?.note ?? note
+        saved.stopReason = stopReason
         try write(saved)
         reload()
     }
@@ -126,7 +128,7 @@ final class PracticeTakeStore: ObservableObject {
         uploading.insert(take.id)
         defer { uploading.remove(take.id) }
         let report = try await submit(audioURL(take), take)
-        var saved = take
+        var saved = takes.first { $0.id == take.id } ?? take
         saved.report = report
         try write(saved)
         reload()

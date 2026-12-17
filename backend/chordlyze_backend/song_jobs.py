@@ -15,6 +15,9 @@ import uuid
 _lock = threading.RLock()
 _local = threading.local()
 LEASE_SECONDS = 180
+# A job handed back because the recording provider is out of budget or rate
+# stays unclaimable this long, for every worker thread.
+PROVIDER_LIMIT_PAUSE = 600
 
 
 @contextmanager
@@ -182,6 +185,8 @@ class SongJobs:
                 expired = job['state'] == 'processing' and job.get('lease_until', 0) < time.time()
                 if job['state'] != 'queued' and not expired:
                     continue
+                if job['state'] == 'queued' and job.get('not_before', 0) > time.time():
+                    continue
                 # A final-publication journal needs no recognition/provider work.
                 # Recover it even when the interrupted recognition retry budget
                 # was exhausted, so a completed chart cannot look falsely failed.
@@ -203,13 +208,18 @@ class SongJobs:
                     and job['generation'] == epoch == generation(self.directory))
 
     def finish(self, track_id: str, job_id: str, lease: str, epoch: str,
-               state: str, message: str | None = None) -> bool:
+               state: str, message: str | None = None, *, not_before: float | None = None) -> bool:
+        """not_before keeps a job that is handed back to the queue from being
+        claimed again until that time."""
         with library_lock(self.directory):
             if not self.valid_lease(track_id, job_id, lease, epoch):
                 return False
             job = self.get(track_id)
             job.update(state=state, message=message, finished_at=time.time())
             job.pop('lease', None)
+            job.pop('not_before', None)
+            if not_before is not None:
+                job['not_before'] = not_before
             write_json(self.path(track_id), job)
             return True
 

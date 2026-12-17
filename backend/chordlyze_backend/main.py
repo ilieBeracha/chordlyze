@@ -58,7 +58,7 @@ from .analysis.provenance import (ANALYSIS_VERSION, MODEL_QUALITIES, MODEL_RANK,
 from .analysis.keyfinder import analyze
 from .auth import current_user
 from .request_limits import RequestLimits
-from .song_jobs import SongJobs, generation, library_lock
+from .song_jobs import PROVIDER_LIMIT_PAUSE, SongJobs, generation, library_lock
 from .users import UserLibrary
 from .lyrics_repair import repaired_entry
 from .song_jobs import lyrics_fingerprint
@@ -622,7 +622,8 @@ def finish_song(body: WorkerUpdate, authorization: str | None = Header(default=N
     elif body.error_code == 'provider_timeout':
         message = 'The recording download took too long. Retry this song.'
     if not jobs.finish(body.track_id or "", body.job_id or "", body.lease or "",
-                                    body.library_generation or "", body.state, message):
+                       body.library_generation or "", body.state, message,
+                       not_before=time.time() + PROVIDER_LIMIT_PAUSE if body.state == "queued" else None):
         raise HTTPException(409, "job lease is no longer active")
     return {"ok": True}
 
