@@ -480,7 +480,9 @@ final class SongSheetStore: ObservableObject {
         let reset = libraryGeneration != nil && libraryGeneration != status.libraryGeneration
         let recordingChanged = analysis?.audioSha256 != status.analysis?.audioSha256
             || (analysis?.audioSha256 == nil && analysis != status.analysis)
+        var linesChanged = false
         if reset || (hasRecordingLyrics && recordingChanged) {
+            linesChanged = true
             lines = []
             lyricsResult = nil
             lyricKey = nil
@@ -503,6 +505,7 @@ final class SongSheetStore: ObservableObject {
             lyricKey = lyricLookupKey
             lyricsResult = aligned
             hasRecordingLyrics = true
+            linesChanged = true
             lines = aligned.lines
             lyricsLoading = false
             lyricsFailed = false
@@ -544,7 +547,8 @@ final class SongSheetStore: ObservableObject {
         case "missing": message = "Not analyzed"
         default: message = status.job.message ?? "Analysis unavailable"
         }
-        if changed || reset || oldSong != song || rows.isEmpty || status.lyrics != nil { rebuild() }
+        // The status poll repeats every few seconds: rebuild only when an input did change.
+        if changed || linesChanged || oldSong != song || rows.isEmpty { rebuild() }
         loadLyrics(force: lyricsFailed && (nextLyricRetry.map { ContinuousClock.now >= $0 } ?? true))
     }
 

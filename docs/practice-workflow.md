@@ -192,6 +192,13 @@ failed uploads and app restarts. Interrupted files with audio are surfaced for
 listening or submission; abrupt process termination may leave an unplayable audio
 container, which is reported when playback/scoring is attempted.
 
+Each recording keeps a typed stop reason in `take.json`: duration completed,
+user stop, interruption, audio configuration change, unexpected engine stop or
+write failure. Only a completed duration or an intentional stop is scored
+automatically. Any other reason saves the captured audio with a note saying why
+it ended; the reason and note survive a relaunch and a later manual analysis. A
+phone-call interruption and physical audio routes still need a device check.
+
 Successful scoring saves the report next to the audio and retains both until the
 user deletes them. Each take can be listened to, submitted/retried, or deleted with
 confirmation. Concurrent submission and deletion during submission are blocked.

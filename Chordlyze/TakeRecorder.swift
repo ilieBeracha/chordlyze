@@ -7,16 +7,21 @@ import Foundation
 /// listener's sample time is the frame's position in the file.
 @MainActor
 final class TakeRecorder {
-    typealias Listener = @Sendable (UnsafeBufferPointer<Float>, _ sampleTime: Int64, _ sampleRate: Double) -> Void
+    typealias Listener = TakeRecordingWriter.Listener
 
     private var engine: AVAudioEngine?
     private let slot = WriterSlot()
     private let meter = InputMeter()
     var inputLevel: Double { meter.value }
-    private var writer: Writer? { slot.current }
+    private var writer: TakeRecordingWriter? { slot.current }
     private var observers: [NSObjectProtocol] = []
     private(set) var fileURL: URL?
     private(set) var sampleRate: Double = 0
+    private var lastStopReason: RecordingStopReason?
+    private var audioGeneration = UUID()
+    var stopReason: RecordingStopReason? {
+        writer?.stopReason ?? (writer != nil && engine?.isRunning != true ? .engineStopped : lastStopReason)
+    }
 
     /// False once the take reached `maxDuration` or the engine stopped.
     var isRecording: Bool { engine?.isRunning == true && writer?.finished == false }
@@ -86,11 +91,24 @@ final class TakeRecorder {
         }
         self.engine = engine
         sampleRate = format.sampleRate
-        for name in [AVAudioSession.interruptionNotification, Notification.Name.AVAudioEngineConfigurationChange] {
-            observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-                Task { @MainActor [weak self] in self?.writer?.finish() }
+        let generation = UUID()
+        audioGeneration = generation
+        observers.append(NotificationCenter.default.addObserver(forName: AVAudioSession.interruptionNotification,
+            object: nil, queue: .main) { [weak self] notification in
+                guard let raw = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+                      raw == AVAudioSession.InterruptionType.began.rawValue else { return }
+                Task { @MainActor [weak self] in
+                    guard self?.audioGeneration == generation else { return }
+                    self?.writer?.finish(reason: .interrupted)
+                }
             })
-        }
+        observers.append(NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange,
+            object: engine, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    guard self?.audioGeneration == generation else { return }
+                    self?.writer?.finish(reason: .configurationChanged)
+                }
+            })
     }
 
     /// Begins writing the take. Primes the microphone first if needed; when
@@ -105,13 +123,20 @@ final class TakeRecorder {
             AVNumberOfChannelsKey: 1,
             AVEncoderAudioQualityKey: AVAudioQuality.high.rawValue,
         ], commonFormat: .pcmFormatFloat32, interleaved: false)
-        slot.current = Writer(file: file, format: mono, limit: Int64(maxDuration * sampleRate), listener: listener)
+        lastStopReason = nil
+        slot.current = TakeRecordingWriter(format: mono, limit: Int64(maxDuration * sampleRate), listener: listener) {
+            try file.write(from: $0)
+        }
         fileURL = url
     }
 
     /// Stops recording and returns the captured file; nil if nothing was
     /// started. The file is the caller's to delete.
-    func stop() -> URL? {
+    func stop(reason: RecordingStopReason = .userStopped) -> URL? {
+        let stopped = stopReason ?? reason
+        audioGeneration = UUID()
+        let writer = slot.current
+        writer?.finish(reason: stopped)
         observers.forEach(NotificationCenter.default.removeObserver)
         observers.removeAll()
         if let engine {
@@ -120,10 +145,9 @@ final class TakeRecorder {
         }
         engine = nil
         meter.reset()
-        let writer = slot.current
         slot.current = nil
-        writer?.finish()
         writer?.close()
+        if let writer { lastStopReason = writer.stopReason }
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         defer { fileURL = nil }
         return fileURL
@@ -150,69 +174,11 @@ final class TakeRecorder {
     /// but not yet recording.
     private final class WriterSlot: @unchecked Sendable {
         private let lock = NSLock()
-        private var writer: Writer?
-        var current: Writer? {
+        private var writer: TakeRecordingWriter?
+        var current: TakeRecordingWriter? {
             get { lock.lock(); defer { lock.unlock() }; return writer }
             set { lock.lock(); writer = newValue; lock.unlock() }
         }
     }
 
-    /// Copies each tap buffer off the realtime thread, then encodes on a
-    /// serial queue. Frames past `limit` are dropped so the file never
-    /// exceeds the planned duration.
-    private final class Writer: @unchecked Sendable {
-        private let file: AVAudioFile
-        private let format: AVAudioFormat
-        private let limit: Int64
-        private let listener: Listener?
-        private let queue = DispatchQueue(label: "chordlyze.take-writer", qos: .userInitiated)
-        private let lock = NSLock()
-        private var written: Int64 = 0
-        private var done = false
-        private var closed = false
-
-        init(file: AVAudioFile, format: AVAudioFormat, limit: Int64, listener: Listener?) {
-            self.file = file
-            self.format = format
-            self.limit = limit
-            self.listener = listener
-        }
-
-        var finished: Bool { lock.lock(); defer { lock.unlock() }; return done }
-
-        func append(_ buffer: AVAudioPCMBuffer) {
-            lock.lock()
-            guard !done, let source = buffer.floatChannelData?[0] else { lock.unlock(); return }
-            let frames = min(Int(buffer.frameLength), Int(limit - written))
-            guard frames > 0, let copy = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frames)) else {
-                done = true; lock.unlock(); return
-            }
-            copy.frameLength = AVAudioFrameCount(frames)
-            copy.floatChannelData![0].update(from: source, count: frames)
-            let position = written
-            written += Int64(frames)
-            if written >= limit { done = true }
-            lock.unlock()
-            // The copy is ours alone from here: made above, handed to one queued block.
-            let handoff = BufferHandoff(buffer: copy)
-            queue.async { [self] in
-                lock.lock(); let open = !closed; lock.unlock()
-                guard open else { return }
-                let copy = handoff.buffer
-                do { try file.write(from: copy) } catch { finish() }
-                listener?(UnsafeBufferPointer(start: copy.floatChannelData![0], count: frames), position, format.sampleRate)
-            }
-        }
-
-        /// AVAudioPCMBuffer is not Sendable; a buffer that no one else holds
-        /// can cross to the writer queue.
-        private struct BufferHandoff: @unchecked Sendable { let buffer: AVAudioPCMBuffer }
-
-        func finish() { lock.lock(); done = true; lock.unlock() }
-
-        /// Flushes queued writes; the AVAudioFile closes when released.
-        func close() {
-            queue.sync { lock.lock(); closed = true; lock.unlock() }
-        }
-    }
 }

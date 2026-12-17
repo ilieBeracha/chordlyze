@@ -1,5 +1,6 @@
 from concurrent.futures import ThreadPoolExecutor
 import json
+import time
 
 from fastapi import HTTPException
 import pytest
@@ -209,9 +210,15 @@ def test_finish_results_depend_on_the_job_kind(tmp_path, monkeypatch):
     assert main.finish_song(main.WorkerUpdate(**ident, state='queued', error_code='provider_limit'), 'Bearer token') == {'ok': True}
     requeued = jobs.get('song')
     assert requeued['state'] == 'queued' and 'usage limit' in requeued['message'] and 'lease' not in requeued
+    # The worker's other claim threads must not burn its attempts within seconds.
+    assert [jobs.claim() for _ in range(3)] == [None] * 3
+    assert jobs.get('song')['state'] == 'queued' and jobs.get('song')['attempts'] == 1
+    resumed = time.time() + song_jobs.PROVIDER_LIMIT_PAUSE
+    monkeypatch.setattr(song_jobs.time, 'time', lambda: resumed)
     job = jobs.claim()
     assert job['attempts'] == 2
     assert jobs.finish('song', job['id'], job['lease'], job['generation'], 'ready')
+    assert 'not_before' not in jobs.get('song')
     lyrics = jobs.request({'track_id': 'song', 'title': 'Song', 'duration': 200}, kind='lyrics')
     job = jobs.claim()
     ident = dict(track_id='song', job_id=job['id'], lease=job['lease'], library_generation=job['generation'])

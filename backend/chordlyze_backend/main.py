@@ -57,7 +57,8 @@ from .analysis.provenance import (ANALYSIS_VERSION, MODEL_QUALITIES, MODEL_RANK,
                                   MODEL_REVISIONS, is_current, is_playable, quality)
 from .analysis.keyfinder import analyze
 from .auth import current_user
-from .song_jobs import SongJobs, generation, library_lock
+from .request_limits import RequestLimits
+from .song_jobs import PROVIDER_LIMIT_PAUSE, SongJobs, generation, library_lock
 from .users import UserLibrary
 from .lyrics_repair import repaired_entry
 from .song_jobs import lyrics_fingerprint
@@ -77,6 +78,7 @@ async def lifespan(_app):
 
 
 app = FastAPI(title="Chordlyze", version="0.5.1", lifespan=lifespan)
+app.add_middleware(RequestLimits)
 logger = logging.getLogger(__name__)
 
 
@@ -97,6 +99,11 @@ def _recognize_locked(path: Path):
 
 
 # MARK: - Saved analyses
+
+# Both become cache file names. A Spotify track id is base-62; an ISRC is
+# twelve letters and digits, sometimes written with hyphens.
+TrackId = Annotated[str, Field(min_length=1, max_length=200, pattern=r"^[A-Za-z0-9]+$")]
+Isrc = Annotated[str, Field(max_length=15, pattern=r"^[A-Za-z0-9-]+$")]
 
 def _track_cache_path(track_id: str) -> Path:
     safe = "".join(c for c in track_id if c.isalnum())
@@ -194,7 +201,7 @@ class SubmittedAnalysis(BaseModel):
     source: str = "youtube"
     title: str | None = None
     artist: str | None = None
-    isrc: str | None = None
+    isrc: Isrc | None = None
     artwork: str | None = None
     tempo: dict | None = None
     genre: str | None = Field(default=None, max_length=100)
@@ -324,12 +331,12 @@ def _submit_analysis(body: SubmittedAnalysis, require_lease: bool = False) -> di
 # MARK: - Complete song sheets and on-demand analysis
 
 class SongRequest(BaseModel):
-    track_id: str = Field(min_length=1, max_length=200)
+    track_id: TrackId
     title: str = Field(min_length=1, max_length=500)
     artist: str = Field(default="", max_length=500)
     album: str | None = Field(default=None, max_length=500)
     duration: float | None = Field(default=None, gt=0, le=1200, allow_inf_nan=False)
-    isrc: str | None = None
+    isrc: Isrc | None = None
     artwork: str | None = None
     itunes_id: int | None = Field(default=None, gt=0)
     retry: bool = False
@@ -615,7 +622,8 @@ def finish_song(body: WorkerUpdate, authorization: str | None = Header(default=N
     elif body.error_code == 'provider_timeout':
         message = 'The recording download took too long. Retry this song.'
     if not jobs.finish(body.track_id or "", body.job_id or "", body.lease or "",
-                                    body.library_generation or "", body.state, message):
+                       body.library_generation or "", body.state, message,
+                       not_before=time.time() + PROVIDER_LIMIT_PAUSE if body.state == "queued" else None):
         raise HTTPException(409, "job lease is no longer active")
     return {"ok": True}
 
@@ -959,7 +967,7 @@ class SongsterrRequest(BaseModel):
     artist: str = Field(default="", max_length=500)
     album: str | None = Field(default=None, max_length=500)
     duration: float = Field(gt=0, le=1200, allow_inf_nan=False)
-    isrc: str | None = None
+    isrc: Isrc | None = None
     artwork: str | None = None
 
 
@@ -1319,7 +1327,7 @@ def _library(entries: list[dict], user: str | None = None) -> dict:
 
 
 @app.get("/analysis/track/{track_id}")
-def get_track_analysis(track_id: str, isrc: str | None = None, user: str = Depends(current_user)) -> dict:
+def get_track_analysis(track_id: str, isrc: Isrc | None = None, user: str = Depends(current_user)) -> dict:
     with library_lock(CACHE_DIR):
         cached = _track_cache_path(track_id)
         if cached.exists():
