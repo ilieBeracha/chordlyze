@@ -93,6 +93,15 @@ class SongJobs:
             path = self.path(track_id)
             return json.loads(path.read_text()) if path.exists() else None
 
+    def starts(self, track_id: str, *, retry: bool = False, kind: str = 'analysis') -> bool:
+        """Whether request() would create a job rather than return the existing one."""
+        previous = self.get(track_id)
+        if previous and kind == 'analysis' and not (retry and previous['state'] in ('failed', 'unavailable', 'ready')):
+            return False
+        if previous and kind == 'lyrics' and previous['state'] in ('queued', 'processing'):
+            return False
+        return True
+
     def request(self, song: dict, *, retry: bool = False, kind: str = 'analysis',
                 audio_sha256: str | None = None, lyrics_sha256: str | None = None,
                 download_checkpoint: dict | None = None, reanalysis: dict | None = None) -> dict:
@@ -101,9 +110,7 @@ class SongJobs:
         finished record for the track, never one still queued or running."""
         with library_lock(self.directory):
             previous = self.get(song['track_id'])
-            if previous and kind == 'analysis' and not (retry and previous['state'] in ('failed', 'unavailable', 'ready')):
-                return previous
-            if previous and kind == 'lyrics' and previous['state'] in ('queued', 'processing'):
+            if not self.starts(song['track_id'], retry=retry, kind=kind):
                 return previous
             job = {'id': uuid.uuid4().hex, 'generation': generation(self.directory), 'kind': kind,
                    'song': song, 'state': 'queued', 'created_at': time.time(), 'attempts': 0,

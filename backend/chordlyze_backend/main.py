@@ -389,6 +389,23 @@ def _song_status(track_id: str, isrc: str | None = None, user: str | None = None
             "timing_revision": _timing_revision(mine.timing(track_id) if mine else None)}
 
 
+# Analysis and lyric-timing jobs one account may start in any 24 hours. Each
+# one can download a recording through the paid provider.
+DAILY_JOBS = int(os.environ.get("CHORDLYZE_DAILY_JOBS", "30"))
+
+
+def _allow_job(user: str) -> None:
+    """Count a job this account is about to start; 429 past its allowance.
+    The caller holds the library lock."""
+    now = time.time()
+    mine = UserLibrary(CACHE_DIR, user)
+    started = mine.jobs_started(now - 86400)
+    if len(started) >= DAILY_JOBS:
+        raise HTTPException(429, f"You've started {DAILY_JOBS} songs in the last 24 hours. Try again later.",
+                            headers={"Retry-After": str(int(started[0] + 86400 - now) + 1)})
+    mine.record_job(now, now - 86400)
+
+
 @app.post("/song/request")
 def request_song(body: SongRequest, user: str = Depends(current_user)) -> dict:
     """Asking for a song puts it in the caller's library, ready or not."""
@@ -399,8 +416,10 @@ def request_song(body: SongRequest, user: str = Depends(current_user)) -> dict:
             return status
         # Only an explicit request upgrades a stale chart. Keep serving it
         # throughout the upgrade, including if a recording cannot be fetched.
-        SongJobs(CACHE_DIR).request(body.model_dump(exclude={"retry"}),
-                                   retry=body.retry or status["analysis"] is not None)
+        jobs, retry = SongJobs(CACHE_DIR), body.retry or status["analysis"] is not None
+        if jobs.starts(body.track_id, retry=retry):
+            _allow_job(user)
+        jobs.request(body.model_dump(exclude={"retry"}), retry=retry)
         return _song_status(body.track_id, user=user)
 
 
@@ -438,6 +457,7 @@ def reanalyze_song(track_id: str, body: ReanalyzeRequest, user: str = Depends(cu
         if (not song['title'] or not song['artist'] or type(song['duration']) not in (float, int)
                 or not math.isfinite(song['duration']) or not 0 < song['duration'] <= 1200):
             raise HTTPException(409, 'Complete song metadata is required before reanalysis.')
+        _allow_job(user)
         jobs.request(song, retry=True, reanalysis={'chart_revision': base,
                      'lyrics_sha256': lyrics_fingerprint(entry.get('lyrics'))})
         return _song_status(track_id, user=user)
@@ -471,6 +491,7 @@ def request_lyrics(track_id: str, body: LyricsRequest, user: str = Depends(curre
                 'isrc': entry.get('isrc'), 'artwork': entry.get('artwork')}
         if not song['title'] or not song['duration']:
             raise HTTPException(409, 'Recording metadata is incomplete.')
+        _allow_job(user)
         jobs.request(song, kind='lyrics', audio_sha256=entry['audio_sha256'],
                      lyrics_sha256=lyrics_fingerprint(entry.get('lyrics')),
                      download_checkpoint=previous.get('download_checkpoint') if previous else None)

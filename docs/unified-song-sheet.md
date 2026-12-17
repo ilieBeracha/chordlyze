@@ -130,6 +130,8 @@ Production uses Fly secrets `CHORDLYZE_WORKER_TOKEN` and `APIFY_TOKEN`. Configur
 
 For optional local development, use `backend/.env.worker` with mode 600: `CHORDLYZE_API_URL`, `CHORDLYZE_WORKER_TOKEN`, `CHORDLYZE_ISMIR_DIR`, `CHORDLYZE_TORCH_THREADS=2`, and an optional writable `NUMBA_CACHE_DIR`. Set `CHORDLYZE_AUDIO_PROVIDER=apify` and `APIFY_TOKEN` to test the cloud path. The default `yt_dlp` provider is retained for explicit local development. Do not run a local production worker after cloud cutover.
 
+One account may start `CHORDLYZE_DAILY_JOBS` analysis, reanalysis and lyric-timing jobs in any 24 hours (default 30). Asking again for a song already queued, running or charted starts nothing and is not counted. Past the allowance the three request endpoints answer 429 with a `Retry-After` header and a message the app shows in place of the Analyze progress; the song is still bookmarked. Start times are kept per account under `usage/` on the volume.
+
 `GET /health` reports `api_version`, `release`, `analysis_version`, `library_generation`, and `song_worker_online`; no credentials are returned.
 
 ## Explicit fresh start

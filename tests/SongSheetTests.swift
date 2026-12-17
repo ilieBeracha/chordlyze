@@ -119,6 +119,7 @@ private func playback(id: String = "one", milliseconds: Int? = 12000, playing: B
         try await loadedChartRecoveryTests()
         try await recordingLyricsRecoveryTests()
         try await unchangedPollTests()
+        try await allowanceTests()
         try await cancellationTests()
         try await playbackTests()
         try await playbackReliabilityTests()
@@ -1697,6 +1698,45 @@ private func playback(id: String = "one", milliseconds: Int? = 12000, playing: B
                   "A different analyzed recording invalidates old \(match) word timing and loads a fallback")
             observing.cancel(); await observing.value
         }
+    }
+
+    /// The service refuses new jobs past an account's daily allowance.
+    @MainActor static func allowanceTests() async throws {
+        let refusal = BackendError(status: 429, detail: #"{"detail":"You've started 30 songs in the last 24 hours. Try again later."}"#)
+        let reached = "You've started 30 songs in the last 24 hours. Try again later."
+        check(refusal.allowanceReached == reached, "The service's refusal is read from its response")
+        check(BackendError(status: 429, detail: "<html>Too Many Requests</html>").allowanceReached == nil
+              && BackendError(status: 422, detail: #"{"detail":"invalid"}"#).allowanceReached == nil,
+              "A proxy rate limit or another refusal is not an allowance")
+
+        let song = SongDescriptor(trackID: "allowance", title: "Song", artist: "Band", duration: 20)
+        var requests = 0
+        let sheet = SongSheetStore(song: song, service: .init(
+            request: { _ in requests += 1; throw refusal },
+            status: { _ in status("missing") }, lyrics: { _ in lyrics() },
+            sleep: { _ in try await Task.sleep(for: .milliseconds(10)) },
+            songsterr: { _ in status("missing") }))
+        let task = Task { await sheet.observe() }
+        try await waitFor { sheet.actionTitle == "Analyze" }
+        sheet.retry()
+        try await waitFor { sheet.state == "unavailable" }
+        try await Task.sleep(for: .milliseconds(80))
+        check(requests == 1 && sheet.message == reached && sheet.actionTitle == "Retry",
+              "A reached allowance is shown once and not asked again")
+        task.cancel(); await task.value
+
+        var limited = 0
+        let busy = SongSheetStore(song: SongDescriptor(trackID: "proxy-limit", title: "Song", artist: "Band", duration: 20),
+            service: .init(request: { _ in limited += 1; throw BackendError(status: 429, detail: "") },
+                           status: { _ in status("missing") }, lyrics: { _ in lyrics() },
+                           sleep: { _ in try await Task.sleep(for: .milliseconds(10)) },
+                           songsterr: { _ in status("missing") }))
+        let retrying = Task { await busy.observe() }
+        try await waitFor { busy.actionTitle == "Analyze" }
+        busy.retry()
+        try await waitFor { limited >= 2 }
+        check(busy.state == "connection", "A bare rate limit is still retried")
+        retrying.cancel(); await retrying.value
     }
 
     @MainActor static func cancellationTests() async throws {

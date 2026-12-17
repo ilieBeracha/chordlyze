@@ -268,6 +268,15 @@ struct BackendError: LocalizedError {
     let status: Int
     let detail: String
     var errorDescription: String? { "Backend returned \(status): \(detail)" }
+    /// The service's own explanation, when the response body was its
+    /// `{"detail": "..."}` error and not, say, a proxy's page.
+    var serviceDetail: String? {
+        struct Body: Decodable { let detail: String }
+        return (try? JSONDecoder().decode(Body.self, from: Data(detail.utf8)))?.detail
+    }
+    /// The service refused a new job because the account reached its daily
+    /// allowance. A bare 429 from a proxy is a rate limit worth retrying.
+    var allowanceReached: String? { status == 429 ? serviceDetail : nil }
 }
 
 enum BackendClient {
