@@ -33,7 +33,7 @@ def server(tmp_path_factory):
     backend = Path(__file__).resolve().parents[1]
     with fake_spotify() as me_url, socket.socket() as listener, (temp / "server.log").open("w+") as log:
         env = {**os.environ, "CHORDLYZE_CACHE": str(temp / "cache"), "PYTHONPATH": str(backend),
-               "CHORDLYZE_SPOTIFY_ME_URL": me_url}
+               "CHORDLYZE_SPOTIFY_ME_URL": me_url, "CHORDLYZE_WORKER_TOKEN": "local-test-only"}
         listener.bind(("127.0.0.1", 0))
         listener.listen()
         url = f"http://127.0.0.1:{listener.getsockname()[1]}"
@@ -63,11 +63,23 @@ def server(tmp_path_factory):
                 proc.wait()
 
 
-def post_json(url, payload):
+def post_json(url, payload, token):
     request = urllib.request.Request(url, data=json.dumps(payload).encode(),
-                                     headers={"Content-Type": "application/json"})
+                                     headers={"Content-Type": "application/json",
+                                              "Authorization": "Bearer " + token})
     with urllib.request.urlopen(request, timeout=60) as response:
         return json.load(response)
+
+
+def publish(url, track, sha):
+    """A listener requests the song and a worker publishes its chart under the lease."""
+    post_json(url + "/song/request", {"track_id": track, "title": "Synthetic test", "duration": 8}, "player")
+    job = post_json(url + "/internal/jobs/claim", {}, "local-test-only")["job"]
+    return post_json(url + "/analysis/submit", {
+        "track_id": track, "job_id": job["id"], "lease": job["lease"], "library_generation": job["generation"],
+        **model_metadata("ismir2019"), "audio_duration": 8, "song_duration": 8, "source": "youtube",
+        "audio_sha256": sha * 64, "segments": [{"start": 0, "end": 8, "label": "C:maj7"}],
+    }, "local-test-only")
 
 
 def upload(url, wav, *, track="rich", offset="2", transpose="0", playback_rate="1", timing_scale="1"):
@@ -88,10 +100,7 @@ def upload(url, wav, *, track="rich", offset="2", transpose="0", playback_rate="
 
 def test_real_seventh_chord_upload_and_silent_take(server):
     url, temp = server
-    chart = post_json(url + "/analysis/submit", {
-        "track_id": "rich", **model_metadata("ismir2019"), "audio_duration": 8,
-        "audio_sha256": "a" * 64, "segments": [{"start": 0, "end": 8, "label": "C:maj7"}],
-    })
+    chart = publish(url, "rich", "a")
     assert chart["analysis_stale"] is False
     wav = temp / "take.wav"
     synth_progression(["C:maj7"], 4, str(wav))
@@ -129,13 +138,10 @@ def test_invalid_practice_settings_rejected_at_http_boundary(server, settings):
 
 def test_real_transposed_slow_section_upload(server):
     url, temp = server
-    post_json(url + "/analysis/submit", {
-        "track_id": "transpose-test", **model_metadata("ismir2019"), "audio_duration": 8,
-        "audio_sha256": "b" * 64, "segments": [{"start": 0, "end": 8, "label": "C:maj7"}],
-    })
+    publish(url, "transposed", "b")
     wav = temp / "transposed.wav"
     synth_progression(["D:maj7"], 4, str(wav))
-    report = upload(url, wav, track="transpose-test", offset="2", transpose="2", playback_rate="0.5")
+    report = upload(url, wav, track="transposed", offset="2", transpose="2", playback_rate="0.5")
     assert report["accuracy"] > .9
     assert report["per_chord"][0]["name"] == "Dmaj7"
     assert (report["covered_start"], report["covered_end"]) == (2, 4)

@@ -5,7 +5,7 @@ import pytest
 from fastapi import HTTPException
 
 from chordlyze_backend import main
-from chordlyze_backend.main import SubmittedAnalysis, SubmittedSegment, submit_analysis
+from chordlyze_backend.main import SubmittedAnalysis, SubmittedSegment, _submit_analysis as submit_analysis
 
 
 @pytest.fixture(autouse=True)

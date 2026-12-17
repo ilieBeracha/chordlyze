@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 from chordlyze_backend import auth, main
 from chordlyze_backend.auth import current_user
 from chordlyze_backend.analysis.provenance import model_metadata
-from chordlyze_backend.main import SubmittedAnalysis, SubmittedSegment, submit_analysis
+from chordlyze_backend.main import SubmittedAnalysis, SubmittedSegment, _submit_analysis as submit_analysis
 from chordlyze_backend.users import UserLibrary
 
 

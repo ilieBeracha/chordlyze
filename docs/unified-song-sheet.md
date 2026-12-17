@@ -130,6 +130,8 @@ Production uses Fly secrets `CHORDLYZE_WORKER_TOKEN` and `APIFY_TOKEN`. Configur
 
 For optional local development, use `backend/.env.worker` with mode 600: `CHORDLYZE_API_URL`, `CHORDLYZE_WORKER_TOKEN`, `CHORDLYZE_ISMIR_DIR`, `CHORDLYZE_TORCH_THREADS=2`, and an optional writable `NUMBA_CACHE_DIR`. Set `CHORDLYZE_AUDIO_PROVIDER=apify` and `APIFY_TOKEN` to test the cloud path. The default `yt_dlp` provider is retained for explicit local development. Do not run a local production worker after cloud cutover.
 
+`POST /analysis/submit` accepts a chart only from a worker holding the job's current lease; a server with no `CHORDLYZE_WORKER_TOKEN` answers 503. A worker told to stop (a deploy) hands a job it reaches a stopping point in back to the queue at once, without spending one of its three attempts; a job it cannot hand back still waits for its lease to expire. Recognizer and rhythm subprocess errors, refused heartbeats, refused YouTube searches and unhandled job errors (with the traceback, never song metadata) are written to the worker log.
+
 `GET /health` reports `api_version`, `release`, `analysis_version`, `library_generation`, and `song_worker_online`; no credentials are returned.
 
 ## Explicit fresh start

@@ -125,3 +125,22 @@ def test_fulltrack_uses_reviewed_source_before_existing_search(monkeypatch, tmp_
     result = fulltrack.fetch_full_track(TITLE, ARTIST, DURATION, isrc='UK46T1001001')
     assert result == (audio if available else None)
     assert calls == ([] if available else ['search'])
+
+
+def test_a_refused_youtube_search_is_logged_without_the_song_names(monkeypatch, capsys):
+    import yt_dlp
+
+    class Refusing:
+        def __init__(self, options): pass
+        def __enter__(self): return self
+        def __exit__(self, *exc): return False
+        def extract_info(self, query, download=False):
+            raise yt_dlp.utils.DownloadError(f'Sign in to confirm you are not a bot ({query})')
+
+    monkeypatch.setattr(yt_dlp, 'YoutubeDL', Refusing)
+    assert fulltrack._search_youtube('Secret Song', 'Hidden Band') is None
+    logged = capsys.readouterr().out
+    assert 'YouTube search refused' in logged and 'not a bot' in logged
+    assert 'Secret Song' not in logged and 'Hidden Band' not in logged
+    with pytest.raises(yt_dlp.utils.DownloadError):
+        fulltrack._search_youtube('Secret Song', 'Hidden Band', blocked_ok=False)

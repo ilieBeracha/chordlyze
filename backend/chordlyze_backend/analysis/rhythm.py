@@ -58,7 +58,7 @@ class RhythmProcess:
         env = dict(os.environ)
         env['PYTHONPATH'] = str(Path(__file__).resolve().parents[2])
         self._process = subprocess.Popen([str(python), '-u', '-m', 'chordlyze_backend.analysis.rhythm_worker'],
-            env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE)  # stderr joins this process's log
         if self._response().get('ready') is not True: raise RhythmUnavailable('rhythm worker not ready')
 
     def warm(self):

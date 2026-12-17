@@ -64,7 +64,7 @@ class IsmirProcess:
         env["PYTHONDONTWRITEBYTECODE"] = "1"
         self._process = subprocess.Popen(
             [str(root / ".venv/bin/python"), "-u", "-m", "chordlyze_backend.analysis.ismir_worker"],
-            cwd=root, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            cwd=root, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,  # stderr joins this process's log
         )
         if self._response().get("ready") is not True:
             raise RecognitionUnavailable("chord recognizer did not initialize")

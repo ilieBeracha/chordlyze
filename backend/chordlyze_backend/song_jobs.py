@@ -208,9 +208,11 @@ class SongJobs:
                     and job['generation'] == epoch == generation(self.directory))
 
     def finish(self, track_id: str, job_id: str, lease: str, epoch: str,
-               state: str, message: str | None = None, *, not_before: float | None = None) -> bool:
+               state: str, message: str | None = None, *, not_before: float | None = None,
+               refund_attempt: bool = False) -> bool:
         """not_before keeps a job that is handed back to the queue from being
-        claimed again until that time."""
+        claimed again until that time. refund_attempt returns the attempt of a
+        worker that was told to stop: a deploy is not a failed analysis."""
         with library_lock(self.directory):
             if not self.valid_lease(track_id, job_id, lease, epoch):
                 return False
@@ -218,6 +220,8 @@ class SongJobs:
             job.update(state=state, message=message, finished_at=time.time())
             job.pop('lease', None)
             job.pop('not_before', None)
+            if refund_attempt:
+                job['attempts'] = max(0, job['attempts'] - 1)
             if not_before is not None:
                 job['not_before'] = not_before
             write_json(self.path(track_id), job)

@@ -92,6 +92,10 @@ def test_legacy_worker_cannot_restore_library_in_production(cache, monkeypatch):
     monkeypatch.setenv('CHORDLYZE_WORKER_TOKEN', 'token')
     with pytest.raises(HTTPException) as error:
         main.submit_analysis(payload(job), None)
+    monkeypatch.delenv('CHORDLYZE_WORKER_TOKEN')
+    with pytest.raises(HTTPException) as unconfigured:
+        main.submit_analysis(payload(job), None)
+    assert unconfigured.value.status_code == 503, 'a server without a worker token accepts no chart'
     assert error.value.status_code == 401
     assert main.catalog(user="tester")['items'] == []
 
@@ -224,3 +228,45 @@ def test_finish_results_depend_on_the_job_kind(tmp_path, monkeypatch):
     ident = dict(track_id='song', job_id=job['id'], lease=job['lease'], library_generation=job['generation'])
     assert main.finish_song(main.WorkerUpdate(**ident, state='ready', message='Lyrics aligned'), 'Bearer token') == {'ok': True}
     assert jobs.get('song')['state'] == 'ready' and jobs.get('song')['message'] == 'Lyrics aligned'
+
+
+def test_a_stopping_worker_hands_its_job_back_without_spending_an_attempt(cache, monkeypatch):
+    monkeypatch.setenv('CHORDLYZE_WORKER_TOKEN', 'token')
+    main.request_song(request(), user="tester")
+    posted = []
+
+    class Client:
+        def post(self, path, payload=None):
+            posted.append(path)
+            if path == '/internal/jobs/claim':
+                return main.claim_song('Bearer token')
+            return main.finish_song(main.WorkerUpdate(**payload), 'Bearer token')
+
+    class Stopping:
+        """Told to stop while the job is being processed."""
+        stopped = False
+        def is_set(self): return self.stopped
+        def wait(self, seconds): return True
+
+    stopping = Stopping()
+
+    def interrupted(client, job, stop, aligner):
+        stopping.stopped = True
+        return 'abandoned'
+
+    song_worker.claim_loop(Client(), stopping, None, once=True, process=interrupted)
+    assert posted == ['/internal/jobs/claim', '/internal/jobs/finish']
+    job = SongJobs(cache).get('song')
+    assert job['state'] == 'queued' and job['attempts'] == 0, 'a deploy is not a failed analysis'
+    assert 'not_before' not in job
+    assert SongJobs(cache).claim()['attempts'] == 1, 'the next worker takes it at once'
+
+
+def test_only_a_stopping_or_limited_worker_may_requeue(cache, monkeypatch):
+    monkeypatch.setenv('CHORDLYZE_WORKER_TOKEN', 'token')
+    main.request_song(request(), user="tester")
+    job = SongJobs(cache).claim()
+    identity = dict(track_id='song', job_id=job['id'], lease=job['lease'], library_generation=job['generation'])
+    with pytest.raises(HTTPException) as refused:
+        main.finish_song(main.WorkerUpdate(**identity, state='queued', error_code='provider_timeout'), 'Bearer token')
+    assert refused.value.status_code == 422

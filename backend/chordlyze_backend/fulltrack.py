@@ -87,9 +87,15 @@ def _search_youtube(title: str, artist: str, *, blocked_ok: bool = True) -> list
     try:
         with yt_dlp.YoutubeDL(options) as ydl:
             info = ydl.extract_info(f"ytsearch8:{artist} {title}".strip(), download=False)
-    except yt_dlp.utils.DownloadError:
+    except yt_dlp.utils.DownloadError as error:
         if not blocked_ok:
             raise
+        # A refused search moves the song to the paid provider: say so. The
+        # message can quote the query, so the song's names are left out.
+        reason = str(error)
+        for name in filter(None, (artist, title)):
+            reason = reason.replace(name, "…")
+        print(f"YouTube search refused: {reason[:200]}", flush=True)
         return None
     return info.get("entries") or []
 
