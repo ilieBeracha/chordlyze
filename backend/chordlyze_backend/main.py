@@ -1232,8 +1232,11 @@ async def synchronize_song(
         if chart.get("source") == "itunes_preview":
             raise HTTPException(409, "A full-song chart is required to synchronize.")
         return mine, chart
-    with library_lock(CACHE_DIR):
-        _, reference = read_current()
+    def locked_read():
+        with library_lock(CACHE_DIR):
+            return read_current()
+    # This handler runs on the event loop; the library lock and file reads do not.
+    _, reference = await anyio.to_thread.run_sync(locked_read)
     samples = []
     for upload, start in zip(files, starts):
         with tempfile.NamedTemporaryFile(suffix=Path(upload.filename or "sample.m4a").suffix, delete=False) as tmp:
@@ -1264,10 +1267,12 @@ async def synchronize_song(
     timing.update(chart_audio_sha256=reference.get("audio_sha256"), spotify_track_id=track_id, chart_revision=chart_revision)
     if await request.is_disconnected():
         raise HTTPException(499, "Synchronization was canceled.")
-    with library_lock(CACHE_DIR):
-        mine, _ = read_current()
-        mine.set_timing(track_id, timing)
-        return _song_status(track_id, user=user)
+    def save():
+        with library_lock(CACHE_DIR):
+            mine, _ = read_current()
+            mine.set_timing(track_id, timing)
+            return _song_status(track_id, user=user)
+    return await anyio.to_thread.run_sync(save)
 
 
 @app.delete("/library/{track_id}/timing")
@@ -1288,9 +1293,26 @@ def forget_song(track_id: str, user: str = Depends(current_user)) -> dict:
 @app.get("/catalog")
 def catalog(user: str = Depends(current_user)) -> dict:
     """Every chart on the server, newest first. Charts carry no user data."""
+    global _catalog_items
     with library_lock(CACHE_DIR):
-        return _library([_library_entry(path) for path in sorted(CACHE_DIR.glob("track-*.json"),
-                               key=lambda p: p.stat().st_mtime, reverse=True)])
+        listed, kept = [], {}
+        for path in CACHE_DIR.glob("track-*.json"):
+            stat = path.stat()
+            signature = (stat.st_ino, stat.st_mtime_ns, stat.st_size)
+            cached = _catalog_items.get(path)
+            if cached is None or cached[0] != signature:
+                cached = (signature, _library_item(_library_entry(path)))
+            kept[path] = cached
+            listed.append((stat.st_mtime, cached[1]))
+        _catalog_items = kept
+        listed.sort(key=lambda entry: entry[0], reverse=True)
+        return {"items": [item for _, item in listed], "library_generation": generation(CACHE_DIR)}
+
+
+# Catalog rows by chart file, with the inode, modification time and size they
+# were read at: a row is a pure function of its chart, so only new or
+# rewritten charts are parsed on a catalog request.
+_catalog_items: dict[Path, tuple[tuple[int, int, int], dict]] = {}
 
 
 def _library_entry(path: Path) -> dict:
@@ -1303,27 +1325,31 @@ def _library(entries: list[dict], user: str | None = None) -> dict:
     for data in entries:
         if user:
             data = corrections.apply(data, UserLibrary(CACHE_DIR, user).corrections(data["track_id"]))
-        items.append({
-            "track_id": data["track_id"],
-            "title": data.get("title"),
-            "artist": data.get("artist"),
-            "key": data.get("key"),
-            "artwork": data.get("artwork"),
-            # Recomputed on read so the scale can change without re-analysis.
-            "difficulty": difficulty(data.get("chords") or []),
-            "genre": data.get("genre"),
-            "tempo_bpm": (data.get("tempo") or {}).get("bpm"),
-            "chord_count": len({c["label"] for c in data.get("chords") or [] if c.get("label") and c["label"] != "N"}),
-            "source": data.get("source"),
-            "model": data.get("model", "madmom"),
-            "isrc": data.get("isrc"),
-            "analysis_version": data.get("analysis_version", 0),
-            "model_revision": data.get("model_revision"),
-            "analysis_stale": not is_current(data),
-            "album": data.get("album"),
-            "duration": data.get("song_duration") or data.get("audio_duration"),
-        })
+        items.append(_library_item(data))
     return {"items": items, "library_generation": generation(CACHE_DIR)}
+
+
+def _library_item(data: dict) -> dict:
+    return {
+        "track_id": data["track_id"],
+        "title": data.get("title"),
+        "artist": data.get("artist"),
+        "key": data.get("key"),
+        "artwork": data.get("artwork"),
+        # Recomputed on read so the scale can change without re-analysis.
+        "difficulty": difficulty(data.get("chords") or []),
+        "genre": data.get("genre"),
+        "tempo_bpm": (data.get("tempo") or {}).get("bpm"),
+        "chord_count": len({c["label"] for c in data.get("chords") or [] if c.get("label") and c["label"] != "N"}),
+        "source": data.get("source"),
+        "model": data.get("model", "madmom"),
+        "isrc": data.get("isrc"),
+        "analysis_version": data.get("analysis_version", 0),
+        "model_revision": data.get("model_revision"),
+        "analysis_stale": not is_current(data),
+        "album": data.get("album"),
+        "duration": data.get("song_duration") or data.get("audio_duration"),
+    }
 
 
 @app.get("/analysis/track/{track_id}")
@@ -1357,11 +1383,15 @@ async def practice_take(
     ref_path = _track_cache_path(track_id)
     if not ref_path.exists():
         raise HTTPException(404, "no analysis for this track yet")
-    with library_lock(CACHE_DIR):
-        UserLibrary(CACHE_DIR, user).add(track_id)
-        reference = corrections.apply(json.loads(ref_path.read_text()), UserLibrary(CACHE_DIR, user).corrections(track_id))
-        if chart_revision is not None and chart_revision != reference["chart_revision"]:
-            raise HTTPException(409, "The chart changed after this take started. Your audio is saved; start a new take with the current chords.")
+    def read_reference():
+        with library_lock(CACHE_DIR):
+            UserLibrary(CACHE_DIR, user).add(track_id)
+            reference = corrections.apply(json.loads(ref_path.read_text()), UserLibrary(CACHE_DIR, user).corrections(track_id))
+            if chart_revision is not None and chart_revision != reference["chart_revision"]:
+                raise HTTPException(409, "The chart changed after this take started. Your audio is saved; start a new take with the current chords.")
+            return reference
+    # This handler runs on the event loop; the library lock, file reads and scoring do not.
+    reference = await anyio.to_thread.run_sync(read_reference)
     if reference.get("source") == "itunes_preview":
         raise HTTPException(409, "a full-song chart is required to score a recording")
     suffix = Path(file.filename or "take.m4a").suffix or ".m4a"
@@ -1390,11 +1420,11 @@ async def practice_take(
     from .practice import score_take
     comparison = "major_minor" if reference.get("model", "madmom") == "madmom" else "root_quality"
     try:
-        report = score_take(reference.get("chords", []),
-                            [s.to_dict() for s in recognition.segments], offset,
-                            take_duration=recognition.duration, comparison=comparison,
-                            supported_qualities=MODEL_QUALITIES[recognition.model],
-                            transpose=transpose, playback_rate=playback_rate, timing_scale=timing_scale)
+        report = await anyio.to_thread.run_sync(lambda: score_take(
+            reference.get("chords", []), [s.to_dict() for s in recognition.segments], offset,
+            take_duration=recognition.duration, comparison=comparison,
+            supported_qualities=MODEL_QUALITIES[recognition.model],
+            transpose=transpose, playback_rate=playback_rate, timing_scale=timing_scale))
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
     if "error" in report:

@@ -42,7 +42,14 @@ def library_lock(directory: Path):
                     fcntl.flock(handle, fcntl.LOCK_UN)
 
 
+# Job files last read in a finished state, by inode, modification time and
+# size. Only queued and processing jobs matter to the queue, and every write
+# here forgets the entry, so a finished job is parsed once, not on every poll.
+_settled: dict[Path, tuple[int, int, int]] = {}
+
+
 def write_json(path: Path, value: dict) -> None:
+    _settled.pop(path, None)
     with tempfile.NamedTemporaryFile(mode='w', dir=path.parent, delete=False) as handle:
         temporary = Path(handle.name)
         try:
@@ -162,8 +169,7 @@ class SongJobs:
             write_json(self.directory / 'worker-heartbeat.json', {'at': time.time()})
             if not job_id:
                 return True
-            for path in self.directory.glob('job-*.json'):
-                job = json.loads(path.read_text())
+            for path, job in self._active():
                 if (job['id'] == job_id and job.get('lease') == lease and job['state'] == 'processing'
                         and job.get('lease_until', 0) >= time.time()
                         and job['generation'] == generation(self.directory)):
@@ -176,11 +182,25 @@ class SongJobs:
                     return True
             return False
 
+    def _active(self) -> list[tuple[Path, dict]]:
+        """Queued and processing jobs, with their files."""
+        active = []
+        for path in self.directory.glob('job-*.json'):
+            stat = path.stat()
+            signature = (stat.st_ino, stat.st_mtime_ns, stat.st_size)
+            if _settled.get(path) == signature:
+                continue
+            job = json.loads(path.read_text())
+            if job['state'] in ('queued', 'processing'):
+                active.append((path, job))
+            else:
+                _settled[path] = signature
+        return active
+
     def claim(self) -> dict | None:
         with library_lock(self.directory):
             self.heartbeat()
-            jobs = sorted((json.loads(p.read_text()) for p in self.directory.glob('job-*.json')),
-                          key=lambda j: j['created_at'])
+            jobs = sorted((job for _, job in self._active()), key=lambda j: j['created_at'])
             for job in jobs:
                 expired = job['state'] == 'processing' and job.get('lease_until', 0) < time.time()
                 if job['state'] != 'queued' and not expired:
@@ -227,8 +247,7 @@ class SongJobs:
         """Earlier requests still waiting or being processed."""
         with library_lock(self.directory):
             count = 0
-            for path in self.directory.glob('job-*.json'):
-                other = json.loads(path.read_text())
+            for _, other in self._active():
                 if (other['id'] != job['id'] and other['state'] in ('queued', 'processing')
                         and other['created_at'] < job['created_at']):
                     count += 1
