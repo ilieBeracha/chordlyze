@@ -637,10 +637,12 @@ struct PracticeView: View {
         _ = recorder.stop()
         audioChecked = false
         feedbackTap?.cancel(); feedbackTap = nil
-        do { try takes.finish(take, note: note) }
+        let stopReason = recorder.stopReason ?? .engineStopped
+        let shouldScore = score && stopReason.allowsAutomaticScoring
+        do { try takes.finish(take, note: note, stopReason: stopReason) }
         catch { saveError = "The audio is saved, but its details could not be updated: \(error.localizedDescription)" }
-        phase = score ? .uploading : .saved
-        guard score else { return }
+        phase = shouldScore ? .uploading : .saved
+        guard shouldScore else { return }
         Task {
             do { report = try await takes.score(savedTake ?? take) }
             catch { saveError = "Scoring failed. Your recording is saved; retry below. \(error.localizedDescription)" }
