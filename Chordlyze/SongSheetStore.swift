@@ -3,10 +3,11 @@ import Foundation
 
 /// One observable song document shared by search, library, live and practice.
 /// Lyrics load independently of analysis; complete charts replace pending rows.
-/// Opening a song reads its status and asks Songsterr once per chart for a
-/// tab (and, without a chart, a chart) lined up with the recording. Analysis
-/// is requested by the Analyze and Reanalyze buttons alone, never by a
-/// screen appearing or a song playing.
+/// Opening a song reads its status and, for an analyzed chart, asks
+/// Songsterr once per chart for a tab lined up with the recording. A chart
+/// is made by the Analyze and Reanalyze buttons alone, never by a screen
+/// appearing or a song playing: Analyze takes a Songsterr chart when one
+/// fits and requests analysis otherwise.
 @MainActor
 final class SongSheetStore: ObservableObject {
     struct Service {
@@ -425,10 +426,22 @@ final class SongSheetStore: ObservableObject {
         task?.cancel()
         songsterrChecked = nil
         loadLyrics(force: lyricsLoading || lyricsFailed)
+        let lookUpChart = request && state == "missing"
+        if lookUpChart {
+            state = "loading"
+            message = "Looking for a chart…"
+        }
         task = Task { [weak self] in
             guard let self else { return }
             var first = request
             var failures = 0
+            // The Analyze tap first asks Songsterr for a chart; analysis is
+            // requested only when it has none. Opening a song never asks.
+            if lookUpChart {
+                await checkSongsterr(token: token)
+                guard !Task.isCancelled, token == revision else { return }
+                if analysis?.source == "songsterr" { first = false } else { state = "loading" }
+            }
             while !Task.isCancelled && token == revision {
                 do {
                     let result = try await (first ? service.request(song) : service.status(song.id))
@@ -439,8 +452,7 @@ final class SongSheetStore: ObservableObject {
                     apply(result)
                     // Once per opening and per chart: a new analysis may line up a tab.
                     let chart = analysisInfo?.chartRevision ?? ""
-                    if (state == "missing" || (state == "ready" && analysis?.source != "songsterr"))
-                        && songsterrChecked != chart {
+                    if state == "ready", analysis?.source != "songsterr", songsterrChecked != chart {
                         songsterrChecked = chart
                         await checkSongsterr(token: token)
                     }

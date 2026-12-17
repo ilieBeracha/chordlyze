@@ -97,7 +97,7 @@ Spotify polling starts immediately, runs separately from analysis, and honors ra
 
 ## Songsterr charts and tabs
 
-Opening a song asks Songsterr once per opening and per chart (`POST /song/{track_id}/songsterr`); it queues no analysis. The backend places the guitar part's chords, the vocal part's syllables and every bar on the tab's own clock (time signatures, tempo marks including linear ramps, repeats unrolled), then anchors that clock to the recording and warps linearly between anchors:
+Opening an analyzed song asks Songsterr once per opening and per chart for a tab (`POST /song/{track_id}/songsterr`). A song without a chart is never looked up by being opened or played: the Analyze button asks Songsterr first, takes its chart when one fits, and requests analysis only otherwise (also after a Songsterr outage, which is shown on the page). The backend places the guitar part's chords, the vocal part's syllables and every bar on the tab's own clock (time signatures, tempo marks including linear ramps, repeats unrolled), then anchors that clock to the recording and warps linearly between anchors:
 
 - **By lyrics:** sung line starts matched to the recording's time-synced LRCLIB lines.
 - **By chords** (analyzed songs only, e.g. instrumentals): the tab's chord changes matched to the analyzed chart's after a coarse tempo/offset search. Tabs that do not write chord names use chords worked out from their notes (string tuning, capo and fret per note; the clearest major or minor triad per half bar).
